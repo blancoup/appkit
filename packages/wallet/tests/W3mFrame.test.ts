@@ -3,8 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConstantsUtil } from '@reown/appkit-common'
 
 import { W3mFrame } from '../src/W3mFrame.js'
-import { W3mFrameConstants } from '../src/W3mFrameConstants.js'
+import { W3mFrameConstants, SECURE_SITE_SDK } from '../src/W3mFrameConstants.js'
 import { W3mFrameHelpers } from '../src/W3mFrameHelpers.js'
+
+// Extract secure origin for tests
+const SECURE_ORIGIN = new URL(SECURE_SITE_SDK).origin
 
 describe('W3mFrame', () => {
   const PROJECT_ID = 'test-project-id'
@@ -88,7 +91,7 @@ describe('W3mFrame', () => {
 
       expect(w3mFrame['iframe']?.contentWindow?.postMessage).toHaveBeenCalledWith(
         expect.objectContaining(testEvent),
-        '*'
+        SECURE_ORIGIN
       )
     })
 
@@ -111,7 +114,7 @@ describe('W3mFrame', () => {
 
       expect(w3mFrame['iframe']?.contentWindow?.postMessage).toHaveBeenCalledWith(
         expect.objectContaining(testEvent),
-        '*'
+        SECURE_ORIGIN
       )
     })
 
@@ -170,7 +173,8 @@ describe('W3mFrame', () => {
           type: '@w3m-frame/READY',
           id: 'some-id',
           payload: {}
-        }
+        },
+        origin: SECURE_ORIGIN
       })
       mockWindow.addEventListener.mock.calls[0][1](messageEvent)
 
@@ -250,6 +254,127 @@ describe('W3mFrame', () => {
       // networks getter should construct rpc urls based on the custom value
       const expectedNetworkRpcUrl = `${CUSTOM_RPC_URL}/v1/?chainId=eip155:1&projectId=${PROJECT_ID}`
       expect(w3mFrame.networks['eip155:1']?.rpcUrl).toBe(expectedNetworkRpcUrl)
+    })
+  })
+
+  describe('security - origin validation', () => {
+    let consoleWarnSpy: any
+
+    beforeEach(() => {
+      consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    })
+
+    afterEach(() => {
+      consoleWarnSpy.mockRestore()
+    })
+
+    it('should reject frame events from untrusted origins', () => {
+      w3mFrame = new W3mFrame({ projectId: PROJECT_ID, isAppClient: true })
+      const mockCallback = vi.fn()
+
+      w3mFrame.events.onFrameEvent(mockCallback)
+
+      // Get the registered event handler
+      const eventHandler = mockWindow.addEventListener.mock.calls.find(
+        (call: any) => call[0] === 'message'
+      )?.[1]
+
+      // Simulate message from untrusted origin
+      const maliciousEvent = new MessageEvent('message', {
+        data: {
+          type: '@w3m-frame/READY',
+          id: 'malicious-id',
+          payload: {}
+        },
+        origin: 'https://evil.com'
+      })
+
+      eventHandler(maliciousEvent)
+
+      expect(mockCallback).not.toHaveBeenCalled()
+      expect(consoleWarnSpy).toHaveBeenCalledWith(
+        'W3mFrame: rejecting message from untrusted origin',
+        'https://evil.com'
+      )
+    })
+
+    it('should accept frame events from trusted SECURE_ORIGIN', () => {
+      w3mFrame = new W3mFrame({ projectId: PROJECT_ID, isAppClient: true })
+      const mockCallback = vi.fn()
+
+      w3mFrame.events.onFrameEvent(mockCallback)
+
+      const eventHandler = mockWindow.addEventListener.mock.calls.find(
+        (call: any) => call[0] === 'message'
+      )?.[1]
+
+      const trustedEvent = new MessageEvent('message', {
+        data: {
+          type: '@w3m-frame/READY',
+          id: 'trusted-id',
+          payload: {}
+        },
+        origin: SECURE_ORIGIN
+      })
+
+      eventHandler(trustedEvent)
+
+      expect(mockCallback).toHaveBeenCalled()
+    })
+
+    it('should reject app events from untrusted origins', () => {
+      w3mFrame = new W3mFrame({ projectId: PROJECT_ID })
+      const mockCallback = vi.fn()
+
+      w3mFrame.events.onAppEvent(mockCallback)
+
+      const eventHandler = mockWindow.addEventListener.mock.calls.find(
+        (call: any) => call[0] === 'message'
+      )?.[1]
+
+      const maliciousEvent = new MessageEvent('message', {
+        data: {
+          type: '@w3m-app/SIGN_OUT',
+          id: 'malicious-id',
+          payload: {}
+        },
+        origin: 'https://attacker.com'
+      })
+
+      eventHandler(maliciousEvent)
+
+      expect(mockCallback).not.toHaveBeenCalled()
+      expect(consoleWarnSpy).toHaveBeenCalledWith(
+        'W3mFrame: rejecting message from untrusted origin',
+        'https://attacker.com'
+      )
+    })
+
+    it('should reject invalid app events even from trusted origins', () => {
+      w3mFrame = new W3mFrame({ projectId: PROJECT_ID })
+      const mockCallback = vi.fn()
+
+      w3mFrame.events.onAppEvent(mockCallback)
+
+      const eventHandler = mockWindow.addEventListener.mock.calls.find(
+        (call: any) => call[0] === 'message'
+      )?.[1]
+
+      const invalidEvent = new MessageEvent('message', {
+        data: {
+          type: '@w3m-app/INVALID_EVENT_TYPE',
+          // Missing required fields
+        },
+        origin: SECURE_ORIGIN
+      })
+
+      eventHandler(invalidEvent)
+
+      expect(mockCallback).not.toHaveBeenCalled()
+      expect(consoleWarnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('W3mFrame: invalid app event, rejecting'),
+        expect.any(String)
+      )
     })
   })
 })

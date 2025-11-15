@@ -11,6 +11,34 @@ function shouldHandleEvent(eventKey: EventKey, data: MessageEvent['data'] = {}):
   return typeof data?.type === 'string' && data?.type?.includes(eventKey)
 }
 
+// Extract the origin from SECURE_SITE_SDK URL for postMessage security
+function getSecureOrigin(): string {
+  try {
+    const url = new URL(SECURE_SITE_SDK)
+    return url.origin
+  } catch {
+    // Fallback to ConstantsUtil if URL parsing fails
+    return ConstantsUtil.SECURE_SITE_SDK_ORIGIN
+  }
+}
+
+const SECURE_ORIGIN = getSecureOrigin()
+
+// Validates that a message event comes from a trusted origin
+function isOriginAllowed(origin: string): boolean {
+  // Allow the secure site origin
+  if (origin === SECURE_ORIGIN) {
+    return true
+  }
+
+  // In development, also allow same-origin messages
+  if (W3mFrameHelpers.isClient && origin === window.location.origin) {
+    return true
+  }
+
+  return false
+}
+
 interface W3mFrameConfig {
   projectId: string
   isAppClient?: boolean
@@ -168,7 +196,13 @@ export class W3mFrame {
       callback: (event: W3mFrameTypes.FrameEvent) => void,
       signal: AbortSignal
     ) => {
-      function eventHandler({ data }: MessageEvent) {
+      function eventHandler({ data, origin }: MessageEvent) {
+        // Security: Validate origin before processing any message
+        if (!isOriginAllowed(origin)) {
+          console.warn('W3mFrame: rejecting message from untrusted origin', origin)
+          return
+        }
+
         if (!shouldHandleEvent(W3mFrameConstants.FRAME_EVENT_KEY, data)) {
           return
         }
@@ -195,7 +229,13 @@ export class W3mFrame {
     },
     onFrameEvent: (callback: (event: W3mFrameTypes.FrameEvent) => void) => {
       if (W3mFrameHelpers.isClient) {
-        window.addEventListener('message', ({ data }) => {
+        window.addEventListener('message', ({ data, origin }) => {
+          // Security: Validate origin before processing any message
+          if (!isOriginAllowed(origin)) {
+            console.warn('W3mFrame: rejecting message from untrusted origin', origin)
+            return
+          }
+
           if (!shouldHandleEvent(W3mFrameConstants.FRAME_EVENT_KEY, data)) {
             return
           }
@@ -212,17 +252,24 @@ export class W3mFrame {
 
     onAppEvent: (callback: (event: W3mFrameTypes.AppEvent) => void) => {
       if (W3mFrameHelpers.isClient) {
-        window.addEventListener('message', ({ data }) => {
+        window.addEventListener('message', ({ data, origin }) => {
+          // Security: Validate origin before processing any message
+          if (!isOriginAllowed(origin)) {
+            console.warn('W3mFrame: rejecting message from untrusted origin', origin)
+            return
+          }
+
           if (!shouldHandleEvent(W3mFrameConstants.APP_EVENT_KEY, data)) {
             return
           }
           const appEvent = W3mFrameSchema.appEvent.safeParse(data)
-          // Frame side, if the event is invalid, we allow it to go through anyways
+          // Security: Reject invalid events instead of executing them
           if (!appEvent.success) {
-            console.warn('W3mFrame: invalid app event', appEvent.error.message)
+            console.warn('W3mFrame: invalid app event, rejecting', appEvent.error.message)
+            return
           }
 
-          callback(data as W3mFrameTypes.AppEvent)
+          callback(appEvent.data)
         })
       }
     },
@@ -232,7 +279,8 @@ export class W3mFrame {
         if (!this.iframe?.contentWindow) {
           throw new Error('W3mFrame: iframe is not set')
         }
-        this.iframe.contentWindow.postMessage(event, '*')
+        // Security: Use specific origin instead of wildcard
+        this.iframe.contentWindow.postMessage(event, SECURE_ORIGIN)
       }
     },
 
@@ -241,7 +289,8 @@ export class W3mFrame {
         if (!parent) {
           throw new Error('W3mFrame: parent is not set')
         }
-        parent.postMessage(event, '*')
+        // Security: Use specific origin instead of wildcard
+        parent.postMessage(event, SECURE_ORIGIN)
       }
     }
   }
